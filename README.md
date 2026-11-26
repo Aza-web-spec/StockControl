@@ -83,3 +83,5 @@ Run the read-only schema check and authenticated RLS smoke test against a migrat
 psql "postgresql://postgres:postgres@localhost:54322/postgres" -v ON_ERROR_STOP=1 -f supabase/tests/stockcontrol_smoke.sql
 psql "postgresql://postgres:postgres@localhost:54322/postgres" -v ON_ERROR_STOP=1 -f supabase/tests/rls_authenticated_smoke.sql
 ```
+
+See [`docs/acceptance-checklist.md`](docs/acceptance-checklist.md) for a complete role-by-role manual walkthrough.
