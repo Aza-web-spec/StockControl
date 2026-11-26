@@ -1,0 +1,36 @@
+name: Feature request
+description: Propose a user-facing StockControl improvement.
+title: "feature: "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: User need
+      description: What task or problem should this change address?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe the expected workflow and outcome.
+    validations:
+      required: true
+  - type: dropdown
+    id: roles
+    attributes:
+      label: Affected roles
+      multiple: true
+      options:
+        - Manager
+        - Warehouse keeper
+        - Procurement
+        - Employee
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Checklist
+      options:
+        - label: This proposal contains no credentials or real personal data.
+          required: true
