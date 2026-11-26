@@ -8,8 +8,10 @@ import 'package:file_picker/file_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'dashboard_math.dart';
 import 'login_page.dart';
 import 'operation_id.dart';
+import 'workflow_validation.dart';
 
 import 'package:intl/intl.dart';
 
@@ -62,7 +64,7 @@ const _managerMenu = <MenuEntry>[
     title: 'Suppliers',
     icon: Icons.local_shipping_outlined,
     table: 'suppliers',
-    rpc: null,
+    rpc: 'manage_suppliers',
   ),
   (
     title: 'Team & warehouses',
@@ -87,6 +89,7 @@ class _HomePageState extends State<HomePage> {
   Map<String, dynamic> _metrics = {};
   int _selected = 0;
   String? _warehouseId;
+  int _activityRangeDays = 7;
   bool _loading = true;
   bool _offline = false;
   String? _error;
@@ -201,15 +204,20 @@ class _HomePageState extends State<HomePage> {
           params: {'p_warehouse_id': _warehouseId},
         ) as Map,
       );
+      final today = DateTime.now();
+      final periodStart = DateTime(
+        today.year,
+        today.month,
+        today.day,
+      ).subtract(Duration(days: _activityRangeDays - 1));
+      final tomorrow = DateTime(today.year, today.month, today.day + 1);
       var movements = _client
           .from('stock_movements')
           .select(
             'id,movement_type,quantity,created_at,products(name,sku),warehouses(name)',
           )
-          .gte(
-            'created_at',
-            DateTime.now().subtract(const Duration(days: 7)).toIso8601String(),
-          );
+          .gte('created_at', periodStart.toIso8601String());
+      movements = movements.lt('created_at', tomorrow.toIso8601String());
       if (_warehouseId != null) {
         movements = movements.eq('warehouse_id', _warehouseId!);
       }
@@ -386,6 +394,7 @@ class _HomePageState extends State<HomePage> {
                 'create_request' => _openRequest,
                 'create_purchase_order' => _openPurchaseOrder,
                 'create_inventory_session' => _openInventory,
+                'manage_suppliers' => () => _openSupplier(),
                 _ => _openOperation,
               },
               icon: const Icon(Icons.add),
@@ -393,6 +402,7 @@ class _HomePageState extends State<HomePage> {
                 'create_request' => 'New request',
                 'create_purchase_order' => 'New purchase order',
                 'create_inventory_session' => 'Start inventory',
+                'manage_suppliers' => 'New supplier',
                 _ => 'New operation',
               }),
             ),
@@ -566,8 +576,29 @@ class _HomePageState extends State<HomePage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Stock movement · last 7 days',
+                      'Stock movement · last $_activityRangeDays days',
                       style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                    DropdownButton<int>(
+                      value: _activityRangeDays,
+                      items: const [7, 30, 90]
+                          .map(
+                            (days) => DropdownMenuItem(
+                              value: days,
+                              child: Text('Last $days days'),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (days) {
+                        if (days == null) return;
+                        setState(() {
+                          _activityRangeDays = days;
+                          _loading = true;
+                        });
+                        _refresh().whenComplete(() {
+                          if (mounted) setState(() => _loading = false);
+                        });
+                      },
                     ),
                     const SizedBox(height: 20),
                     SizedBox(height: 210, child: _weekChart()),
@@ -610,16 +641,17 @@ class _HomePageState extends State<HomePage> {
       '${(double.tryParse('$value') ?? 0).toStringAsFixed(2)} ₸';
 
   Widget _weekChart() {
-    final byDay = List<double>.filled(7, 0);
-    for (final r in _rows) {
-      final d = DateTime.tryParse('${r['created_at']}');
-      if (d != null) {
-        final daysAgo = DateTime.now().difference(d).inDays;
-        if (daysAgo >= 0 && daysAgo < 7) {
-          byDay[6 - daysAgo] += (double.tryParse('${r['quantity']}') ?? 0);
-        }
-      }
-    }
+    final now = DateTime.now();
+    final start = DateTime(
+      now.year,
+      now.month,
+      now.day,
+    ).subtract(Duration(days: _activityRangeDays - 1));
+    final byDay = groupMovementQuantities(
+      _rows,
+      startDate: start,
+      rangeDays: _activityRangeDays,
+    );
     return BarChart(
       BarChartData(
         barGroups: [
@@ -652,9 +684,11 @@ class _HomePageState extends State<HomePage> {
               getTitlesWidget: (x, _) => Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(
-                  DateFormat('E').format(
-                    DateTime.now().subtract(
-                      Duration(days: 6 - x.toInt().clamp(0, 6)),
+                  DateFormat('M/d').format(
+                    start.add(
+                      Duration(
+                        days: x.toInt().clamp(0, 6) * _activityRangeDays ~/ 7,
+                      ),
                     ),
                   ),
                 ),
@@ -692,6 +726,9 @@ class _HomePageState extends State<HomePage> {
       'role',
       'barcode',
       'email',
+      'contact_name',
+      'phone',
+      'address',
     ]) {
       if (row[key] != null) detail.add('$key: ${row[key]}');
     }
@@ -716,6 +753,22 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _rowAction(Map<String, dynamic> row) {
+    if (_menu[_selected].table == 'suppliers') {
+      return IconButton(
+        tooltip: 'Edit supplier',
+        onPressed: () => _openSupplier(row),
+        icon: const Icon(Icons.edit_outlined),
+      );
+    }
+    if (_menu[_selected].table == 'profiles' &&
+        _profile['role'] == 'manager' &&
+        row['id'] != _client.auth.currentUser?.id) {
+      return IconButton(
+        tooltip: 'Manage staff role and warehouse access',
+        onPressed: () => _manageStaff(row),
+        icon: const Icon(Icons.manage_accounts_outlined),
+      );
+    }
     if (_menu[_selected].table == 'requests' &&
         _profile['role'] != 'employee' &&
         (row['status'] == 'new' || row['status'] == 'approved')) {
@@ -904,6 +957,68 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  Future<void> _openSupplier([Map<String, dynamic>? supplier]) async {
+    final result = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (_) => SupplierDialog(supplier: supplier),
+    );
+    if (result == null) return;
+    try {
+      final id = supplier?['id'];
+      if (id == null) {
+        await _client.from('suppliers').insert(result);
+      } else {
+        await _client.from('suppliers').update(result).eq('id', id);
+      }
+      await _refresh();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Supplier not saved: ${_friendlyError(e)}')),
+        );
+      }
+    }
+  }
+
+  Future<void> _manageStaff(Map<String, dynamic> profile) async {
+    try {
+      final access =
+          (await _client
+                  .from('warehouse_access')
+                  .select('warehouse_id,can_operate')
+                  .eq('user_id', profile['id']))
+              .cast<Map<String, dynamic>>();
+      if (!mounted) return;
+      final result = await showDialog<Map<String, dynamic>>(
+        context: context,
+        builder: (_) => StaffAccessDialog(
+          profile: profile,
+          warehouses: _warehouses,
+          access: access,
+        ),
+      );
+      if (result == null) return;
+      await _client.rpc(
+        'manager_update_staff',
+        params: {
+          'p_user_id': profile['id'],
+          'p_role': result['role'],
+          'p_active': result['active'],
+          'p_access': result['access'],
+        },
+      );
+      await _refresh();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Staff changes not saved: ${_friendlyError(e)}'),
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _openInventory() async {
     final products =
         (await _client
@@ -920,24 +1035,12 @@ class _HomePageState extends State<HomePage> {
     );
     if (result == null) return;
     try {
-      final sessionId = await _client.rpc(
-        'create_inventory_session',
+      await _client.rpc(
+        'submit_inventory_counts',
         params: {
           'p_warehouse_id': result['warehouse_id'],
-          'p_product_ids': [result['product_id']],
+          'p_counts': result['counts'],
         },
-      ) as String;
-      await _client.rpc(
-        'set_inventory_count',
-        params: {
-          'p_session_id': sessionId,
-          'p_product_id': result['product_id'],
-          'p_counted': result['counted_qty'],
-        },
-      );
-      await _client.rpc(
-        'submit_inventory',
-        params: {'p_session_id': sessionId},
       );
       await _refresh();
       if (mounted) {
@@ -1355,6 +1458,21 @@ class _RequestDialogState extends State<RequestDialog> {
   );
 }
 
+class _PurchaseLineDraft {
+  _PurchaseLineDraft(this.productId)
+    : quantity = TextEditingController(text: '10'),
+      unitCost = TextEditingController(text: '0');
+
+  final String productId;
+  final TextEditingController quantity;
+  final TextEditingController unitCost;
+
+  void dispose() {
+    quantity.dispose();
+    unitCost.dispose();
+  }
+}
+
 class PurchaseOrderDialog extends StatefulWidget {
   const PurchaseOrderDialog({
     required this.products,
@@ -1370,12 +1488,35 @@ class PurchaseOrderDialog extends StatefulWidget {
 }
 
 class _PurchaseOrderDialogState extends State<PurchaseOrderDialog> {
-  String? _product;
+  String? _candidateProduct;
   String? _supplier;
   String? _warehouse;
-  final _quantity = TextEditingController(text: '10');
-  final _unitCost = TextEditingController(text: '0');
+  final List<_PurchaseLineDraft> _lines = [];
   String? _error;
+
+  void _addLine() {
+    final id = _candidateProduct;
+    if (id == null) {
+      setState(() => _error = 'Choose a product before adding a line.');
+      return;
+    }
+    if (_lines.any((line) => line.productId == id)) {
+      setState(() => _error = 'That product is already in this order.');
+      return;
+    }
+    setState(() {
+      _lines.add(_PurchaseLineDraft(id));
+      _error = null;
+    });
+  }
+
+  @override
+  void dispose() {
+    for (final line in _lines) {
+      line.dispose();
+    }
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => AlertDialog(
@@ -1414,33 +1555,92 @@ class _PurchaseOrderDialogState extends State<PurchaseOrderDialog> {
                   .toList(),
               onChanged: (v) => setState(() => _warehouse = v),
             ),
-            DropdownButtonFormField<String>(
-              initialValue: _product,
-              decoration: const InputDecoration(labelText: 'Product'),
-              items: widget.products
-                  .map(
-                    (p) => DropdownMenuItem(
-                      value: p['id'] as String,
-                      child: Text('${p['sku']} · ${p['name']}'),
-                    ),
-                  )
-                  .toList(),
-              onChanged: (v) => setState(() => _product = v),
+            Row(
+              children: [
+                Expanded(
+                  child: DropdownButtonFormField<String>(
+                    initialValue: _candidateProduct,
+                    decoration: const InputDecoration(labelText: 'Product'),
+                    items: widget.products
+                        .map(
+                          (p) => DropdownMenuItem(
+                            value: p['id'] as String,
+                            child: Text(
+                              '${p['sku']} · ${p['name']}',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (v) => setState(() => _candidateProduct = v),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Add order line',
+                  onPressed: _addLine,
+                  icon: const Icon(Icons.add_circle_outline),
+                ),
+              ],
             ),
-            TextField(
-              controller: _quantity,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
+            for (final line in _lines)
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          widget.products.firstWhere(
+                                (p) => p['id'] == line.productId,
+                              )['name']
+                              as String,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      SizedBox(
+                        width: 88,
+                        child: TextField(
+                          controller: line.quantity,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          decoration: const InputDecoration(labelText: 'Qty'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 100,
+                        child: TextField(
+                          controller: line.unitCost,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          decoration: const InputDecoration(
+                            labelText: 'Cost ₸',
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Remove line',
+                        onPressed: () => setState(() {
+                          _lines.remove(line);
+                          line.dispose();
+                        }),
+                        icon: const Icon(Icons.delete_outline),
+                      ),
+                    ],
+                  ),
+                ),
               ),
-              decoration: const InputDecoration(labelText: 'Quantity'),
-            ),
-            TextField(
-              controller: _unitCost,
-              keyboardType: const TextInputType.numberWithOptions(
-                decimal: true,
+            if (_lines.isEmpty)
+              const Align(
+                alignment: Alignment.centerLeft,
+                child: Text('Add at least one product line.'),
               ),
-              decoration: const InputDecoration(labelText: 'Unit cost (₸)'),
-            ),
             if (_error != null)
               Text(
                 _error!,
@@ -1457,17 +1657,15 @@ class _PurchaseOrderDialogState extends State<PurchaseOrderDialog> {
       ),
       FilledButton(
         onPressed: () {
-          final quantity = double.tryParse(_quantity.text);
-          final cost = double.tryParse(_unitCost.text);
           if (_supplier == null ||
               _warehouse == null ||
-              _product == null ||
-              quantity == null ||
-              quantity <= 0 ||
-              cost == null ||
-              cost < 0) {
+              _lines.isEmpty ||
+              _lines.any((line) {
+                return parsePositiveFinite(line.quantity.text) == null ||
+                    parseNonNegativeFinite(line.unitCost.text) == null;
+              })) {
             setState(
-              () => _error = 'Select supplier, warehouse and product; enter valid quantity and unit cost.',
+              () => _error = 'Select a supplier and warehouse, add product lines, and enter positive quantities and valid costs.',
             );
             return;
           }
@@ -1479,9 +1677,15 @@ class _PurchaseOrderDialogState extends State<PurchaseOrderDialog> {
             'p_warehouse_id': _warehouse,
             'p_expected_at':
                 '${delivery.year.toString().padLeft(4, '0')}-${delivery.month.toString().padLeft(2, '0')}-${delivery.day.toString().padLeft(2, '0')}',
-            'p_items': [
-              {'product_id': _product, 'quantity': quantity, 'unit_cost': cost},
-            ],
+            'p_items': _lines
+                .map(
+                  (line) => {
+                    'product_id': line.productId,
+                    'quantity': parsePositiveFinite(line.quantity.text),
+                    'unit_cost': parseNonNegativeFinite(line.unitCost.text),
+                  },
+                )
+                .toList(),
           });
         },
         child: const Text('Create order'),
@@ -1574,6 +1778,262 @@ class _ReceivePurchaseDialogState extends State<ReceivePurchaseDialog> {
   );
 }
 
+class SupplierDialog extends StatefulWidget {
+  const SupplierDialog({this.supplier, super.key});
+  final Map<String, dynamic>? supplier;
+
+  @override
+  State<SupplierDialog> createState() => _SupplierDialogState();
+}
+
+class _SupplierDialogState extends State<SupplierDialog> {
+  late final TextEditingController _name;
+  late final TextEditingController _contact;
+  late final TextEditingController _email;
+  late final TextEditingController _phone;
+  late final TextEditingController _address;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final supplier = widget.supplier ?? const <String, dynamic>{};
+    _name = TextEditingController(text: '${supplier['name'] ?? ''}');
+    _contact = TextEditingController(text: '${supplier['contact_name'] ?? ''}');
+    _email = TextEditingController(text: '${supplier['email'] ?? ''}');
+    _phone = TextEditingController(text: '${supplier['phone'] ?? ''}');
+    _address = TextEditingController(text: '${supplier['address'] ?? ''}');
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _contact.dispose();
+    _email.dispose();
+    _phone.dispose();
+    _address.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.supplier == null ? 'New supplier' : 'Edit supplier'),
+    content: SizedBox(
+      width: 420,
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: _name,
+              decoration: const InputDecoration(labelText: 'Company name'),
+            ),
+            TextField(
+              controller: _contact,
+              decoration: const InputDecoration(labelText: 'Contact person'),
+            ),
+            TextField(
+              controller: _email,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(labelText: 'Email'),
+            ),
+            TextField(
+              controller: _phone,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(labelText: 'Phone'),
+            ),
+            TextField(
+              controller: _address,
+              decoration: const InputDecoration(labelText: 'Address'),
+            ),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  _error!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+          ],
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: () {
+          final name = _name.text.trim();
+          final contact = _contact.text.trim();
+          final email = _email.text.trim();
+          final phone = _phone.text.trim();
+          final address = _address.text.trim();
+          if (!isValidSupplierDraft(
+            name: name,
+            contact: contact,
+            email: email,
+            phone: phone,
+            address: address,
+          )) {
+            setState(
+              () => _error = 'Enter the company, contact, valid email, phone, and address.',
+            );
+            return;
+          }
+          Navigator.pop(context, {
+            'name': name,
+            'contact_name': contact,
+            'email': email,
+            'phone': phone,
+            'address': address,
+          });
+        },
+        child: Text(
+          widget.supplier == null ? 'Create supplier' : 'Save changes',
+        ),
+      ),
+    ],
+  );
+}
+
+class StaffAccessDialog extends StatefulWidget {
+  const StaffAccessDialog({
+    required this.profile,
+    required this.warehouses,
+    required this.access,
+    super.key,
+  });
+
+  final Map<String, dynamic> profile;
+  final List<Map<String, dynamic>> warehouses;
+  final List<Map<String, dynamic>> access;
+
+  @override
+  State<StaffAccessDialog> createState() => _StaffAccessDialogState();
+}
+
+class _StaffAccessDialogState extends State<StaffAccessDialog> {
+  late String _role;
+  late bool _active;
+  late final Map<String, bool> _assigned;
+  late final Map<String, bool> _canOperate;
+
+  @override
+  void initState() {
+    super.initState();
+    _role = '${widget.profile['role'] ?? 'employee'}';
+    _active = widget.profile['active'] as bool? ?? true;
+    _assigned = {
+      for (final warehouse in widget.warehouses)
+        warehouse['id'] as String: false,
+    };
+    _canOperate = {
+      for (final warehouse in widget.warehouses)
+        warehouse['id'] as String: false,
+    };
+    for (final grant in widget.access) {
+      final id = grant['warehouse_id'] as String;
+      _assigned[id] = true;
+      _canOperate[id] = grant['can_operate'] as bool? ?? false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text('Manage ${widget.profile['display_name'] ?? 'staff member'}'),
+    content: SizedBox(
+      width: 440,
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            DropdownButtonFormField<String>(
+              initialValue: _role,
+              decoration: const InputDecoration(labelText: 'Role'),
+              items: const [
+                DropdownMenuItem(value: 'manager', child: Text('Manager')),
+                DropdownMenuItem(
+                  value: 'warehouse_keeper',
+                  child: Text('Warehouse keeper'),
+                ),
+                DropdownMenuItem(
+                  value: 'procurement',
+                  child: Text('Procurement'),
+                ),
+                DropdownMenuItem(value: 'employee', child: Text('Employee')),
+              ],
+              onChanged: (value) {
+                if (value != null) setState(() => _role = value);
+              },
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Account active'),
+              value: _active,
+              onChanged: (value) => setState(() => _active = value),
+            ),
+            const Align(
+              alignment: Alignment.centerLeft,
+              child: Text('Warehouse access'),
+            ),
+            for (final warehouse in widget.warehouses)
+              Card(
+                child: Column(
+                  children: [
+                    CheckboxListTile(
+                      title: Text(warehouse['name'] as String),
+                      subtitle: const Text(
+                        'Allow viewing stock in this warehouse',
+                      ),
+                      value: _assigned[warehouse['id'] as String],
+                      onChanged: (value) => setState(() {
+                        final id = warehouse['id'] as String;
+                        _assigned[id] = value ?? false;
+                        if (!(_assigned[id] ?? false)) _canOperate[id] = false;
+                      }),
+                    ),
+                    if (_assigned[warehouse['id'] as String] == true)
+                      CheckboxListTile(
+                        title: const Text('Allow stock operations'),
+                        value: _canOperate[warehouse['id'] as String],
+                        onChanged: (value) => setState(
+                          () => _canOperate[warehouse['id'] as String] =
+                              value ?? false,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(context, {
+          'role': _role,
+          'active': _active,
+          'access': [
+            for (final warehouse in widget.warehouses)
+              if (_assigned[warehouse['id'] as String] == true)
+                {
+                  'warehouse_id': warehouse['id'],
+                  'can_operate': _canOperate[warehouse['id'] as String] == true,
+                },
+          ],
+        }),
+        child: const Text('Save access'),
+      ),
+    ],
+  );
+}
+
 class InventoryCountDialog extends StatefulWidget {
   const InventoryCountDialog({
     required this.products,
@@ -1587,13 +2047,40 @@ class InventoryCountDialog extends StatefulWidget {
 }
 
 class _InventoryCountDialogState extends State<InventoryCountDialog> {
-  String? _product;
   String? _warehouse;
-  final _count = TextEditingController(text: '0');
+  String? _candidateProduct;
+  final List<({String productId, TextEditingController count})> _lines = [];
   String? _error;
+
+  void _addProduct() {
+    final id = _candidateProduct;
+    if (id == null) {
+      setState(
+        () => _error = 'Choose a product before adding it to the count.',
+      );
+      return;
+    }
+    if (!hasUniqueIds([..._lines.map((line) => line.productId), id])) {
+      setState(() => _error = 'That product is already in this count.');
+      return;
+    }
+    setState(() {
+      _lines.add((productId: id, count: TextEditingController(text: '0')));
+      _error = null;
+    });
+  }
+
+  @override
+  void dispose() {
+    for (final line in _lines) {
+      line.count.dispose();
+    }
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Count a product'),
+    title: const Text('Inventory count'),
     content: SizedBox(
       width: 400,
       child: Column(
@@ -1612,24 +2099,72 @@ class _InventoryCountDialogState extends State<InventoryCountDialog> {
                 .toList(),
             onChanged: (v) => setState(() => _warehouse = v),
           ),
-          DropdownButtonFormField<String>(
-            initialValue: _product,
-            decoration: const InputDecoration(labelText: 'Product'),
-            items: widget.products
-                .map(
-                  (p) => DropdownMenuItem(
-                    value: p['id'] as String,
-                    child: Text('${p['sku']} · ${p['name']}'),
-                  ),
-                )
-                .toList(),
-            onChanged: (v) => setState(() => _product = v),
+          Row(
+            children: [
+              Expanded(
+                child: DropdownButtonFormField<String>(
+                  initialValue: _candidateProduct,
+                  decoration: const InputDecoration(labelText: 'Product'),
+                  items: widget.products
+                      .map(
+                        (p) => DropdownMenuItem(
+                          value: p['id'] as String,
+                          child: Text(
+                            '${p['sku']} · ${p['name']}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (v) => setState(() => _candidateProduct = v),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Add product',
+                onPressed: _addProduct,
+                icon: const Icon(Icons.add_circle_outline),
+              ),
+            ],
           ),
-          TextField(
-            controller: _count,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: const InputDecoration(labelText: 'Counted quantity'),
-          ),
+          for (final line in _lines)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                widget.products.firstWhere(
+                      (p) => p['id'] == line.productId,
+                    )['name']
+                    as String,
+              ),
+              trailing: SizedBox(
+                width: 140,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: line.count,
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        decoration: const InputDecoration(labelText: 'Count'),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Remove product',
+                      onPressed: () => setState(() {
+                        _lines.remove(line);
+                        line.count.dispose();
+                      }),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          if (_lines.isEmpty)
+            const Align(
+              alignment: Alignment.centerLeft,
+              child: Text('Add the products to count.'),
+            ),
           if (_error != null)
             Text(
               _error!,
@@ -1645,12 +2180,10 @@ class _InventoryCountDialogState extends State<InventoryCountDialog> {
       ),
       FilledButton(
         onPressed: () {
-          final value = double.tryParse(_count.text);
-          if (_warehouse == null ||
-              _product == null ||
-              value == null ||
-              value < 0 ||
-              !value.isFinite) {
+          final invalidCount = _lines.any(
+            (line) => parseNonNegativeFinite(line.count.text) == null,
+          );
+          if (_warehouse == null || _lines.isEmpty || invalidCount) {
             setState(
               () => _error = 'Select a warehouse and product and enter a valid non-negative count.',
             );
@@ -1658,8 +2191,14 @@ class _InventoryCountDialogState extends State<InventoryCountDialog> {
           }
           Navigator.pop(context, {
             'warehouse_id': _warehouse,
-            'product_id': _product,
-            'counted_qty': value,
+            'counts': _lines
+                .map(
+                  (line) => {
+                    'product_id': line.productId,
+                    'counted_qty': parseNonNegativeFinite(line.count.text),
+                  },
+                )
+                .toList(),
           });
         },
         child: const Text('Submit count'),
