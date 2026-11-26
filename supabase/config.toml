@@ -1,0 +1,6 @@
+project_id = "stockcontrol"
+[db.seed]
+enabled = false
+sql_paths = ["./seed.sql"]
+[storage]
+enabled = true
