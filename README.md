@@ -72,6 +72,6 @@ flutter test
 flutter build web
 ```
 
-`test/reorder_math_test.dart` checks the 30-day demand formula, safety stock, incoming orders, discrete rounding, fractional units, zero floor, and quantity validation. GitHub Actions runs analyze, tests, and a Web build on pushes and pull requests.
+`test/reorder_math_test.dart` checks the 30-day demand formula, safety stock, incoming orders, discrete rounding, fractional units, zero floor, and quantity validation. GitHub Actions runs analyze, tests, and a Web build on pushes and pull requests. A separate platform workflow compiles release APK and Windows desktop targets on pull requests.
 
 For database acceptance checks, try concurrent issues against a low balance (only one can commit), repeat the same operation UUID, transfer between warehouses, approve one inventory session twice, inspect costs as an employee through PostgREST, and confirm a movement from one client refreshes the other. No live Supabase URL or credentials are committed; configure a project before these integration checks.
