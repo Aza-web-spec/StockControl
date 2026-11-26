@@ -12,7 +12,8 @@ declare
   required_functions text[] := array[
     'perform_stock_operation', 'create_request', 'review_request', 'issue_request',
     'create_purchase_order', 'receive_purchase_item', 'purchase_recommendations',
-    'dashboard_metrics', 'approve_inventory'
+    'dashboard_metrics', 'approve_inventory', 'submit_inventory_counts',
+    'manager_update_staff'
   ];
 begin
   foreach required_table in array required_tables loop
@@ -22,13 +23,22 @@ begin
   end loop;
 
   foreach required_table in array array[
-    'profiles', 'product_costs', 'stock_balances', 'stock_movements', 'requests',
-    'purchase_orders', 'inventory_sessions'
+    'profiles', 'warehouse_access', 'product_costs', 'stock_balances',
+    'stock_movements', 'requests', 'purchase_orders', 'inventory_sessions',
+    'suppliers'
   ] loop
     if not (select relrowsecurity from pg_class where oid = to_regclass(format('public.%I', required_table))) then
       raise exception 'Row level security is not enabled for public.%', required_table;
     end if;
   end loop;
+
+  if not exists (
+    select 1 from pg_policies
+    where schemaname = 'public' and tablename = 'suppliers'
+      and policyname = 'supplier_manage'
+  ) then
+    raise exception 'Supplier management RLS policy is missing';
+  end if;
 
   foreach required_function in array required_functions loop
     if not exists (
